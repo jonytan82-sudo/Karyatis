@@ -157,7 +157,7 @@ export function InvoicePanel({ wo, business, onData }) {
   const setPart = (iid, pid, k, v) => change((x) => ({ ...x, items: x.items.map((it) => (it.id !== iid ? it : { ...it, parts: it.parts.map((p) => (p.id === pid ? { ...p, [k]: v } : p)) })) }));
   const dropPart = (iid, pid) => change((x) => ({ ...x, items: x.items.map((it) => (it.id !== iid ? it : { ...it, parts: it.parts.filter((p) => p.id !== pid) })) }));
   const setPay = (k, v) => change((x) => ({ ...x, pay: { ...(x.pay || {}), [k]: v } }));
-  const seedRate = (kind) => ({ mileage: business.mileRate, travel: business.travelRate || business.rate }[kind] || '');
+  const seedRate = (kind) => ({ mileage: business.mileRate, travel: business.travelRate || business.rate, perdiem: business.perDiemRate, lodging: business.lodgingRate }[kind] || '');
   const addCharge = () => {
     if (!num(charge.rate)) return;
     change((x) => ({ ...x, charges: [...(x.charges || []), { id: `C${Date.now().toString(36)}`, kind: charge.kind, desc: charge.desc.trim(), qty: charge.qty || '1', rate: charge.rate }] }));

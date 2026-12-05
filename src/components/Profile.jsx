@@ -7,21 +7,46 @@ import BusinessCard from './BusinessCard.jsx';
 import ProfileView from './ProfileView.jsx';
 import MyJobs from './MyJobs.jsx';
 
-function RecordBackup() {
+function RecordBackup({ user, onChanged }) {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
-  const [busy, setBusy] = useState(false);
-  const send = async () => {
-    setBusy(true); setErr(''); setMsg('');
-    try { setMsg((await call('emailMyRecord')).message); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  const [busy, setBusy] = useState('');
+  const [weekly, setWeekly] = useState(user ? user.weeklyBackup !== false : true);
+  const run = async (what, fn) => {
+    setBusy(what); setErr(''); setMsg('');
+    try { await fn(); } catch (e) { setErr(e.message); } finally { setBusy(''); }
   };
+  const download = () => run('download', async () => {
+    const r = await call('downloadMyData');
+    if (!r.data) { setMsg(r.message || 'Your data is ready in Google Sheets.'); if (r.url) window.open(r.url, '_blank', 'noopener'); return; }
+    const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([bytes], { type: r.mimeType }));
+    a.download = r.filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    setMsg('Downloaded ' + r.filename + '.');
+  });
+  const email = () => run('email', async () => setMsg((await call('emailMyRecord')).message));
+  const toggle = (on) => run('weekly', async () => {
+    setWeekly(on);
+    try { await call('setWeeklyBackup', { on }); } catch (e) { setWeekly(!on); throw e; }
+    setMsg(on ? 'You will get a backup by email every week.' : 'Weekly backup emails are off. You can still download your data any time.');
+    if (onChanged) onChanged();
+  });
+  const contractor = user && (user.contractor || user.onTeam);
   return (
     <div className="record-box card">
       <div>
-        <b>Your record backup</b>
-        <p className="hint">Every week you get an email with a Google Sheet of your sea time, certifications, work reviews and recommendations, plus an Excel copy. Keep it for your files in case the site is ever down.</p>
+        <b>Back up my data</b>
+        <p className="hint">One Excel file with your profile, sea time, certifications, work reviews, recommendations and the jobs you sent
+          {contractor ? ', plus your work orders with every item, signature, hour and part, and your invoices' : ''}. It opens in Excel, Numbers or Google Sheets, even if the site is down.</p>
       </div>
-      <button className="btn" disabled={busy} onClick={send}>{busy ? 'Sending…' : 'Email it to me now'}</button>
+      <div className="record-actions">
+        <button className="btn primary" disabled={!!busy} onClick={download}>{busy === 'download' ? 'Preparing…' : 'Download my data'}</button>
+        <button className="btn" disabled={!!busy} onClick={email}>{busy === 'email' ? 'Sending…' : 'Email it to me now'}</button>
+      </div>
+      <label className="check"><input type="checkbox" checked={weekly} disabled={!!busy && busy !== 'weekly'} onChange={(e) => toggle(e.target.checked)} /> Email me a backup every week</label>
       {msg && <div className="ok">{msg}</div>}
       {err && <div className="alert">{err}</div>}
     </div>
@@ -48,7 +73,7 @@ function resizePhoto(file) {
   });
 }
 
-const SUBTABS = [['edit', 'Edit profile'], ['preview', 'Preview and reviews'], ['jobs', 'Jobs and approvals'], ['card', 'Business card'], ['password', 'Password']];
+const SUBTABS = [['edit', 'Edit profile'], ['preview', 'Preview and reviews'], ['jobs', 'Jobs and approvals'], ['card', 'Business card'], ['backup', 'Back up my data'], ['password', 'Password']];
 
 export default function Profile({ user, onChanged, startSub, onJobsSeen, jobBadge = 0 }) {
   const [data, setData] = useState(null);
@@ -213,13 +238,13 @@ export default function Profile({ user, onChanged, startSub, onJobsSeen, jobBadg
 
       {sub === 'preview' && data && (
         <>
-          <RecordBackup />
           <p className="hint">This is how owners and captains see your profile.</p>
           <div className="card"><ProfileView data={data} /></div>
         </>
       )}
 
       {sub === 'jobs' && <MyJobs onSeen={onJobsSeen} />}
+      {sub === 'backup' && <RecordBackup user={user} onChanged={onChanged} />}
 
       {sub === 'card' && data && <BusinessCard profile={data.profile} onEnableSharing={enableSharing} />}
 

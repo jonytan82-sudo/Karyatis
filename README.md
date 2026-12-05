@@ -87,6 +87,12 @@ A new tab, **TeamMembers**, is created by itself, and WorkOrders gets three new 
   signs it, it is signed off on the log, credited to whoever signed it. Declined items never go on the record. The contractor
   closes the work order once every item is signed. Work orders for boats not on CJM Marine keep the emailed review at the end.
   WorkOrders gets boatStatus and boatSubId columns and WorkSubmissions gets woItemId, all added by themselves.
+- **Back up my data** (My profile > Back up my data): one Excel file with the person's profile, sea time, certifications,
+  reviews, jobs sent and, for contractors, every work order, item, signature, hour, part and invoice they can see.
+  The same file is emailed every week (on by default, switch in the same place). The weekly run sends at most
+  CREW_RECORD_PER_RUN a day, stops when fewer than MAIL_RESERVE emails are left for the day, and keeps BACKUP_KEEP copies per person in Drive.
+  Uses the Drive and Excel export the admin backup already uses: no new Google permissions.
+- **Save as PDF** on each work order. Also fixes invoice and work order printing, which the business card's print rule was blanking.
 - **PO number** on the work order. It goes on the invoice and in the emails to the Captain. Changing it updates a draft invoice.
 - **Find the part** on New task and in a task's Purchase supplies: search Amazon (through the CJM link when the tag is on), paste the product link back,
   and the item name is filled in from the link. Short links (amzn.to) have no name in them. Part numbers and quantities are typed.

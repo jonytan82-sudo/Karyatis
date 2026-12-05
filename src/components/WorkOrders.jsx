@@ -311,6 +311,66 @@ function ItemCard({ it, idx, count, ro, credential, onChange, onMove, onRemove, 
 const fromWo = (wo) => ({ title: wo.title, description: wo.description || '', contactName: wo.contactName || '', contactEmail: wo.contactEmail || '',
   boatName: wo.boatName || '', items: wo.items || [], poNumber: wo.poNumber || '', leadId: wo.leadId || '' });
 
+/** The work order on paper: what the boat keeps, and what the contractor files. Printed to PDF from the browser. */
+function WoDoc({ wo, business, names }) {
+  const BOAT = { pending: 'Waiting for the Captain', approved: 'Approved by the Captain', declined: 'Not approved by the Captain' };
+  const hours = woHours(wo);
+  return (
+    <div className="wo-doc" aria-hidden="true">
+      <header className="wo-doc-head">
+        <div>
+          <h1>{business.name || 'Work order'}</h1>
+          {business.credential && <p>{business.credential}</p>}
+        </div>
+        <div className="wo-doc-num"><b>{wo.number}</b><span>{STATE_LABEL[woState(wo)]}</span></div>
+      </header>
+      <table className="wo-doc-meta"><tbody>
+        <tr><th>Boat</th><td>{wo.boatName}</td><th>Opened</th><td>{fmtStamp(wo.openedAt)}</td></tr>
+        <tr><th>Captain or Owner</th><td>{wo.contactName || (wo.approvers || []).join(', ')}</td><th>{wo.status === 'open' ? 'Printed' : wo.status === 'review' ? 'Sent' : 'Closed'}</th><td>{wo.status === 'open' ? fmtStamp(new Date().toISOString()) : fmtStamp(wo.signedAt)}</td></tr>
+        <tr><th>PO number</th><td>{wo.poNumber || 'None'}</td><th>Lead</th><td>{wo.leadName || ''}</td></tr>
+      </tbody></table>
+      <h2>{wo.title}</h2>
+      {wo.description && <p className="pre">{wo.description}</p>}
+      {(wo.items || []).map((i) => (
+        <section key={i.id} className="wo-doc-item">
+          <h3>{i.no}. {i.title}{i.system ? <small>, {i.system}</small> : ''}</h3>
+          {i.discrepancy && <p className="pre"><b>Found:</b> {i.discrepancy}</p>}
+          {i.corrective && <p className="pre"><b>Work done:</b> {i.corrective}</p>}
+          {(i.labor || []).length > 0 && (
+            <p><b>Labor:</b> {i.labor.map((l) => `${fmtDate(l.date)} ${num(l.hours)} hr${l.by && names[l.by] ? ` (${names[l.by]})` : ''}${l.note ? `, ${l.note}` : ''}`).join('; ')}</p>
+          )}
+          {(i.parts || []).length > 0 && (
+            <table className="wo-doc-parts"><thead><tr><th>Part</th><th>Qty</th><th>Off</th><th>On</th></tr></thead><tbody>
+              {i.parts.map((p) => (
+                <tr key={p.id}><td>{p.desc}</td><td>{num(p.qty)}</td>
+                  <td>{p.naOff ? 'N/A' : [p.pnOff, p.snOff && `S/N ${p.snOff}`].filter(Boolean).join(', ')}</td>
+                  <td>{p.naOn ? 'N/A' : [p.pnOn, p.snOn && `S/N ${p.snOn}`].filter(Boolean).join(', ')}</td></tr>
+              ))}
+            </tbody></table>
+          )}
+          <p className="wo-doc-sign">{i.sign ? `Signed by ${i.sign.name}${i.sign.credential ? `, ${i.sign.credential}` : ''}, ${fmtStamp(i.sign.at)}` : 'Not signed'}
+            {i.boat ? `. ${i.boat.logged ? 'On the boat’s log' : BOAT[i.boat.status] || ''}` : ''}</p>
+        </section>
+      ))}
+      <p className="wo-doc-total">{(wo.items || []).length} item{(wo.items || []).length === 1 ? '' : 's'}, {Math.round(hours * 10) / 10} hours.</p>
+      {(wo.notes || []).length > 0 && (
+        <>
+          <h3>Notes</h3>
+          {wo.notes.map((n) => <p key={n.id} className="pre">{fmtStamp(n.at)}{n.by ? `, ${n.by}` : ''}: {n.text}</p>)}
+        </>
+      )}
+    </div>
+  );
+}
+
+export function printWorkOrder() {
+  document.body.classList.add('printing-wo');
+  const done = () => { document.body.classList.remove('printing-wo'); window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  window.print();
+  setTimeout(done, 1500);
+}
+
 function WorkOrderDetail({ wo, business, onBack, onData, me, team, can, role, supplies }) {
   const [f, setF] = useState(() => fromWo(wo));
   const [dirty, setDirty] = useState(false);
@@ -367,8 +427,12 @@ function WorkOrderDetail({ wo, business, onBack, onData, me, team, can, role, su
           <h2>{wo.number}: {wo.title}</h2>
           <p className="hint">{wo.boatName}{wo.onPlatform ? ', on CJM Marine' : ', not on CJM Marine'}. Opened {fmtStamp(wo.openedAt)}{wo.createdByName && isTeam ? ` by ${wo.createdByName}` : ''}.{wo.poNumber ? ` PO ${wo.poNumber}.` : ''}{isTeam ? (wo.leadName ? ` Lead ${wo.leadName}.` : ' No lead yet.') : ''}</p>
         </div>
-        <StateChip state={state} />
+        <span className="wo-head-tools">
+          <StateChip state={state} />
+          <button className="btn" onClick={printWorkOrder}>Save as PDF</button>
+        </span>
       </div>
+      <WoDoc wo={wo} business={business} names={names} />
       {msg && <div className="ok">{msg}</div>}
       {error && <div className="alert">{error}</div>}
 
@@ -572,6 +636,8 @@ function MyBusiness({ business, currencies, onData }) {
           <label>Labor rate per hour<input inputMode="decimal" value={f.rate} onChange={setN('rate')} /></label>
           <label>Travel time per hour<input inputMode="decimal" value={f.travelRate} onChange={setN('travelRate')} /></label>
           <label>Mileage rate<input inputMode="decimal" value={f.mileRate} onChange={setN('mileRate')} /></label>
+          <label>Per diem, per day<input inputMode="decimal" value={f.perDiemRate || ''} onChange={setN('perDiemRate')} /></label>
+          <label>Lodging, per night<input inputMode="decimal" value={f.lodgingRate || ''} onChange={setN('lodgingRate')} /></label>
           <label>Consumables % of labor<input inputMode="decimal" value={f.consumablesPct} onChange={setN('consumablesPct')} /></label>
           <label>Tax %<input inputMode="decimal" value={f.taxRate} onChange={setN('taxRate')} /></label>
         </div>

@@ -38,11 +38,13 @@ const CONFIG = {
   REVIEW_REQUEST_DAYS: 60,     // crew can ask for a review of work done in the last N days
   REVIEW_EMAILS: true,         // email the Captain when crew ask for a review, and crew when it is answered
   CREW_RECORD_EVERY_DAYS: 7,   // each crew member gets their personal record by email this often
-  CREW_RECORD_PER_RUN: 25      // max crew records sent per daily run (spreads the email load)
+  CREW_RECORD_PER_RUN: 25,     // max crew records sent per daily run (spreads the email load)
+  MAIL_RESERVE: 40,            // weekly backups stop when fewer emails than this are left today (approvals and invites go first)
+  BACKUP_KEEP: 4               // copies of each person's data kept in Drive; older ones go to the bin
 };
 
 const SHEETS = {
-  Users:       ['id', 'name', 'email', 'passwordHash', 'salt', 'active', 'isAdmin', 'createdAt', 'consultant', 'contractor'],
+  Users:       ['id', 'name', 'email', 'passwordHash', 'salt', 'active', 'isAdmin', 'createdAt', 'consultant', 'contractor', 'weeklyBackup'],
   Profiles:    ['userId', 'photo', 'headline', 'bio', 'location', 'yearsExperience', 'availability',
                 'phone', 'showContact', 'languages', 'certifications', 'experience', 'updatedAt',
                 'shareReviews', 'shareId', 'operatingArea'],
@@ -96,7 +98,7 @@ const SHEETS = {
                  'retCredit', 'retNote', 'retOpenedBy', 'retOpenedAt', 'retClosedBy', 'retClosedAt', 'retReminded'],
   // Contractor business details, work orders and invoices (see CONTRACTOR WORK ORDERS below)
   Businesses:  ['userId', 'name', 'phone', 'email', 'address', 'credential', 'currency', 'rate', 'taxRate', 'consumablesPct',
-                'mileRate', 'travelRate', 'payTo', 'payAddress', 'payHow', 'payTerms', 'updatedAt'],
+                'mileRate', 'travelRate', 'payTo', 'payAddress', 'payHow', 'payTerms', 'updatedAt', 'perDiemRate', 'lodgingRate'],
   WorkOrders:  ['id', 'number', 'userId', 'vesselId', 'boatName', 'contactName', 'contactEmail', 'title', 'description',
                 'items', 'notes', 'status', 'submissionId', 'openedAt', 'editedAt', 'signedAt', 'createdBy', 'leadId', 'poNumber', 'boatSeenAt', 'boatStatus', 'boatSubId'],
   // People who work for a contractor's business: owner (the Businesses row), supervisors, leads and technicians
@@ -424,6 +426,8 @@ function doPost(e) {
       submitTaskReview:  () => withLock(() => submitTaskReview(V(), user, req.reviewId, req.score, req.text)),
       skipTaskReview:    () => withLock(() => skipTaskReview(V(), user, req.reviewId)),
       emailMyRecord:     () => emailMyRecord(user),
+      downloadMyData:    () => downloadMyData(user),
+      setWeeklyBackup:   () => withLock(() => setWeeklyBackup(user, !!req.on)),
 
       // crew suggestions, unlisted work and jobs on other boats
       submitWork:     () => withLock(() => submitWork(user, req.work || {})),
@@ -795,7 +799,7 @@ function bootstrap(user, vesselId) {
 
 function publicUser(u) {
   return { id: u.id, name: u.name, email: u.email, isAdmin: isTrue(u.isAdmin), canSearch: canSearch(u),
-           consultant: isTrue(u.consultant) || isTrue(u.isAdmin), contractor: isContractor(u), onTeam: onTeam(u) };
+           consultant: isTrue(u.consultant) || isTrue(u.isAdmin), contractor: isContractor(u), onTeam: onTeam(u), weeklyBackup: u.weeklyBackup !== 'FALSE' };
 }
 
 // ───────────────────────── VESSEL CONTEXT ─────────────────────────
@@ -1510,7 +1514,7 @@ function buildCrewRecord(user, stamp) {
     .map(x => [x.performedDate, vessels[tasks[x.taskId].vesselId] || '', tasks[x.taskId].title, tasks[x.taskId].system, x.timing, x.notes]);
   const totalDays = sea.reduce((s, v) => s + v.days, 0);
 
-  const ss = SpreadsheetApp.create(user.name + ' CJM Marine record ' + stamp);
+  const ss = SpreadsheetApp.create(user.name + ' CJM Marine data ' + stamp);
   const tabs = [
     ['Profile', ['Field', 'Value'], [
       ['Name', user.name], ['Email', user.email], ['Phone', p.phone || ''], ['Headline', p.headline || ''],
@@ -1531,7 +1535,7 @@ function buildCrewRecord(user, stamp) {
     ['Recommendations', ['Date', 'Vessel', 'Stars (1-5)', 'Review', 'Reviewed by'],
       stars.items.map(x => [x.date, x.vesselName, String(x.rating), x.text, x.by])],
     ['Work log (12 months)', ['Date', 'Vessel', 'Task', 'System', 'Timing', 'Notes'], work]
-  ];
+  ].concat(recordExtraTabs(user, vessels));
   tabs.forEach((tab, i) => {
     const sh = i === 0 ? ss.getSheets()[0].setName(tab[0]) : ss.insertSheet(tab[0]);
     const width = tab[1].length;
@@ -1547,9 +1551,20 @@ function buildCrewRecord(user, stamp) {
   const label = user.name + ' (' + user.email + ')';
   const folder = (() => { const it = crewRoot.getFoldersByName(label); return it.hasNext() ? it.next() : crewRoot.createFolder(label); })();
   DriveApp.getFileById(ss.getId()).moveTo(folder);
+  pruneOldCopies(folder, CONFIG.BACKUP_KEEP);
   return { id: ss.getId(), url: ss.getUrl(), folder,
            counts: { vessels: sea.length, days: totalDays, certs: certs.length, reviews: perf.count, average: perf.average,
                      expired: certs.filter(x => x.expires && x.expires < today()).length } };
+}
+
+/** Keeps the newest copies in a person's backup folder and moves older ones to the Drive bin. */
+function pruneOldCopies(folder, keep) {
+  try {
+    const files = [];
+    const it = folder.getFiles();
+    while (it.hasNext()) files.push(it.next());
+    files.sort((a, b) => b.getDateCreated() - a.getDateCreated()).slice(keep).forEach(f => f.setTrashed(true));
+  } catch (e) { Logger.log('Could not tidy old backups: ' + e.message); }
 }
 
 function getStarsFor(userId) {
@@ -1563,27 +1578,106 @@ function getStarsFor(userId) {
   return { average: Math.round(avg * 10) / 10, count: items.length, items };
 }
 
+
+/** Extra tabs for a person's data backup: jobs they sent, and for contractors the work orders and invoices they can see. */
+function recordExtraTabs(user, vessels) {
+  const names = crewNames();
+  const jobs = readTable('WorkSubmissions').filter(x => x.userId === user.id && !WO_KINDS[x.kind] && x.status !== 'cancelled')
+    .sort((a, b) => a.createdAt < b.createdAt ? 1 : -1)
+    .map(x => [String(x.createdAt).slice(0, 10), WORK_KINDS[x.kind] || x.kind, vessels[x.vesselId] || x.boatName, x.title, x.system,
+               x.performedDate, x.status, names[x.decidedBy] || x.decidedLabel || '', x.decisionNote, x.score, x.reviewText]);
+  const tabs = [['Jobs sent', ['Sent', 'Kind', 'Vessel', 'Job', 'System', 'Done on', 'Status', 'Answered by', 'Note', 'Score', 'Review'], jobs]];
+  const companies = companiesOf(user);
+  if (!companies.length) return tabs;
+  const wos = [], items = [], labor = [], parts = [], invoices = [];
+  companies.forEach(co => {
+    const t = teamCtx(user, co.id);
+    const team = teamNames(co.id);
+    const BOAT = { pending: 'Waiting for the Captain', approved: 'Approved', declined: 'Not approved' };
+    readTable('WorkOrders').filter(w => w.userId === co.id && canSeeWo(t, w)).sort((a, b) => a.openedAt < b.openedAt ? 1 : -1).forEach(w => {
+      const its = parseList(w.items);
+      const hours = its.reduce((n, i) => n + (i.labor || []).reduce((m, l) => m + (Number(l.hours) || 0), 0), 0);
+      wos.push([co.name, w.number, vessels[w.vesselId] || w.boatName, w.title, w.status === 'approved' ? (w.boatSubId ? 'Closed' : 'Approved') : w.status === 'review' ? 'With the Captain' : 'Open',
+                w.poNumber || '', String(w.openedAt).slice(0, 10), String(w.signedAt || '').slice(0, 10), team[w.leadId] || '',
+                w.contactName, w.contactEmail, its.length, its.filter(i => i.sign).length, String(Math.round(hours * 10) / 10), w.description,
+                parseList(w.notes).map(n => String(n.at).slice(0, 10) + ' ' + (n.by ? n.by + ': ' : '') + n.text).join('\n')]);
+      its.forEach(i => {
+        items.push([co.name, w.number, String(i.no), i.system, i.title, i.discrepancy, i.corrective, i.status, team[i.assignedTo] || '',
+                    i.sign ? i.sign.name : '', i.sign ? i.sign.credential || '' : '', i.sign ? String(i.sign.at).slice(0, 16).replace('T', ' ') : '',
+                    i.boat ? (i.boat.logged ? 'On the boat\'s log' : BOAT[i.boat.status] || '') : '']);
+        (i.labor || []).forEach(l => labor.push([co.name, w.number, String(i.no), l.date, String(l.hours), team[l.by] || '', l.note]));
+        (i.parts || []).forEach(p => parts.push([co.name, w.number, String(i.no), p.desc, String(p.qty), p.price, p.status,
+          p.naOff ? 'N/A' : p.pnOff, p.naOff ? '' : p.snOff, p.naOn ? 'N/A' : p.pnOn, p.naOn ? '' : p.snOn, p.url || '']));
+      });
+    });
+    if (atLeast(t, 'supervisor')) {
+      const woNum = {}; readTable('WorkOrders').forEach(w => woNum[w.id] = w.number);
+      readTable('Invoices').filter(i => i.userId === co.id).sort((a, b) => a.createdAt < b.createdAt ? 1 : -1).forEach(i => {
+        const d = invoiceData(i);
+        invoices.push([co.name, i.number, woNum[i.woId] || '', vessels[i.vesselId] || i.boatName, i.status, String(i.total), i.currency || 'USD',
+                       d.poNumber || '', String(i.createdAt).slice(0, 10), String(i.sentAt || '').slice(0, 10), i.sentTo || '',
+                       String(i.paidAt || '').slice(0, 10), i.paidNote || '', invoiceLink(i)]);
+      });
+    }
+  });
+  return tabs.concat([
+    ['Work orders', ['Business', 'Number', 'Boat', 'Job', 'Status', 'PO', 'Opened', 'Closed or sent', 'Lead', 'Captain or Owner', 'Their email',
+                     'Items', 'Signed', 'Hours', 'Notes before start', 'Notes'], wos],
+    ['Work order items', ['Business', 'Work order', 'Item', 'System', 'Item', 'Found', 'Work done', 'Status', 'Given to', 'Signed by', 'Credential',
+                          'Signed at', 'Boat approval'], items],
+    ['Labor', ['Business', 'Work order', 'Item', 'Date', 'Hours', 'By', 'Note'], labor],
+    ['Parts', ['Business', 'Work order', 'Item', 'Part', 'Qty', 'Price each', 'Status', 'Part no. off', 'Serial off', 'Part no. on', 'Serial on', 'Product link'], parts]
+  ]).concat(invoices.length || companies.some(co => co.role === 'owner' || co.role === 'supervisor')
+    ? [['Invoices', ['Business', 'Number', 'Work order', 'Boat', 'Status', 'Total', 'Currency', 'PO', 'Created', 'Sent', 'Sent to', 'Paid', 'Paid note', 'Link'], invoices]] : []);
+}
+
+/** Download my data: the same workbook as the weekly email, as an Excel file. */
+function downloadMyData(user) {
+  const cache = CacheService.getScriptCache();
+  if (cache.get('dl_' + user.id)) throw new Error('Your data was just prepared. Try again in a couple of minutes.');
+  cache.put('dl_' + user.id, '1', 120);
+  const stamp = today();
+  const file = buildCrewRecord(user, stamp);
+  shareFolder(file.folder, [user.email]);
+  const name = user.name.replace(/[^\w]+/g, '-') + '-CJM-Marine-data-' + stamp + '.xlsx';
+  const xlsx = exportXlsx(file.id, name);
+  audit(user.id, 'downloadData', '', '', '');
+  if (!xlsx) return { ok: true, url: file.url, message: 'The Excel copy could not be made just now. Your data is in this Google Sheet.' };
+  return { ok: true, filename: name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+           data: Utilities.base64Encode(xlsx.getBytes()), url: file.url };
+}
+
+function setWeeklyBackup(user, on) {
+  user.weeklyBackup = on ? '' : 'FALSE';
+  update('Users', user._row, user);
+  audit(user.id, 'weeklyBackup', '', on ? 'Weekly backup email on' : 'Weekly backup email off', '');
+  return { ok: true, weeklyBackup: on };
+}
+
 function sendCrewRecord(user) {
   const stamp = today();
   const file = buildCrewRecord(user, stamp);
   shareFolder(file.folder, [user.email]);
-  const xlsx = exportXlsx(file.id, user.name.replace(/[^\w]+/g, '-') + '-record-' + stamp + '.xlsx');
+  const xlsx = exportXlsx(file.id, user.name.replace(/[^\w]+/g, '-') + '-CJM-Marine-data-' + stamp + '.xlsx');
   const c = file.counts;
-  const sent = sendMail(user.email, 'Your ' + CONFIG.APP_NAME + ' record, ' + stamp,
+  const sent = sendMail(user.email, 'Your ' + CONFIG.APP_NAME + ' data backup, ' + stamp,
     '<p>Hello ' + esc(user.name.split(' ')[0]) + ',</p>' +
-    '<p>Here is your crew record: sea time, certifications, work reviews and recommendations. Keep it for your files.</p>' +
+    '<p>Here is your weekly backup: sea time, certifications, work reviews, recommendations and jobs' +
+    (companiesOf(user).length ? ', plus your work orders, items, hours, parts and invoices' : '') + '. Keep it for your files.</p>' +
     '<ul><li>' + c.vessels + ' vessel' + (c.vessels === 1 ? '' : 's') + ', ' + fmtDays(c.days) + ' aboard on CJM Marine</li>' +
     '<li>' + c.certs + ' certification' + (c.certs === 1 ? '' : 's') + (c.expired ? ' (<b style="color:#b8322a">' + c.expired + ' expired</b>)' : '') + '</li>' +
     '<li>' + (c.reviews ? c.reviews + ' work review' + (c.reviews === 1 ? '' : 's') + ', ' + c.average + ' / 10 average' : 'No work reviews yet') + '</li></ul>' +
     '<p><a href="' + file.url + '">Open in Google Sheets</a></p>' +
-    '<p style="color:#666">An Excel copy is attached. It opens in Google Sheets, Excel or Numbers even if the website is down.</p>' + appLink(),
+    '<p style="color:#666">An Excel copy is attached. It opens in Google Sheets, Excel or Numbers even if the website is down. ' +
+    'To stop these weekly emails, turn them off in My profile.</p>' + appLink(),
     xlsx ? [xlsx] : []);
   PropertiesService.getScriptProperties().setProperty('cr_' + user.id, stamp);
   return { ok: sent, url: file.url };
 }
 
 function hasCrewRecord(u, profiles, memberIds) {
-  return isTrue(u.active) && u.passwordHash && !isDemoEmail(u.email) && (profiles[u.id] || memberIds[u.id]);
+  return isTrue(u.active) && u.passwordHash && !isDemoEmail(u.email) && u.weeklyBackup !== 'FALSE' &&
+    (profiles[u.id] || memberIds[u.id] || isContractor(u) || onTeam(u));
 }
 
 /** Daily trigger. Sends each crew member their record when it is CREW_RECORD_EVERY_DAYS old. */
@@ -1595,8 +1689,17 @@ function crewRecordBackups() {
     const last = props.getProperty('cr_' + u.id);
     return !last || daysBetween(last, today()) >= CONFIG.CREW_RECORD_EVERY_DAYS;
   }).slice(0, CONFIG.CREW_RECORD_PER_RUN);
-  due.forEach(u => { try { sendCrewRecord(u); } catch (e) { Logger.log('Crew record failed for ' + u.email + ': ' + e.message); } });
-  return { sent: due.length };
+  const started = Date.now();
+  let sent = 0;
+  for (const u of due) {
+    // Leave room for the day's approval, invitation and reminder emails, and stay well inside Apps Script's 6-minute limit.
+    // Anyone skipped today is first in line tomorrow.
+    let left = 100;
+    try { left = MailApp.getRemainingDailyQuota(); } catch (e) {}
+    if (left <= CONFIG.MAIL_RESERVE || Date.now() - started > 240000) break;
+    try { sendCrewRecord(u); sent++; } catch (e) { Logger.log('Crew record failed for ' + u.email + ': ' + e.message); }
+  }
+  return { sent };
 }
 
 function emailMyRecord(user) {
@@ -5149,7 +5252,7 @@ function businessOf(userId) { return readTable('Businesses').find(b => b.userId 
 
 function businessView(owner, full) {
   const b = businessOf(owner.id) || {};
-  const f = full === false ? ['name', 'credential'] : ['name', 'phone', 'email', 'address', 'credential', 'rate', 'taxRate', 'consumablesPct', 'mileRate', 'travelRate',
+  const f = full === false ? ['name', 'credential'] : ['name', 'phone', 'email', 'address', 'credential', 'rate', 'taxRate', 'consumablesPct', 'mileRate', 'travelRate', 'perDiemRate', 'lodgingRate',
              'payTo', 'payAddress', 'payHow', 'payTerms'];
   const out = {};
   f.forEach(k => out[k] = b[k] || '');
@@ -5172,6 +5275,7 @@ function saveBusiness(t, b) {
   row.rate = woAmount(b.rate, 100000); row.travelRate = woAmount(b.travelRate, 100000);
   row.taxRate = woAmount(b.taxRate, 50); row.consumablesPct = woAmount(b.consumablesPct, 100);
   row.mileRate = woAmount(b.mileRate, 1000);
+  row.perDiemRate = woAmount(b.perDiemRate, 100000); row.lodgingRate = woAmount(b.lodgingRate, 100000);
   row.updatedAt = nowIso();
   if (isNew) insert('Businesses', row); else update('Businesses', row._row, row);
   audit(user.id, 'saveBusiness', '', row.name || '(no business name)', '');

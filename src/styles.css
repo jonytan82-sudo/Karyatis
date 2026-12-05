@@ -501,8 +501,9 @@ legend { font-family: var(--display); font-weight: 600; font-size: 1.1rem; paddi
 .bcard-mark { position: absolute; right: 1rem; bottom: 0.8rem; font-family: var(--display); font-weight: 600; letter-spacing: 0.1em; font-size: 0.8rem; color: #d9b675; }
 @media print {
   @page { margin: 0.5in; }
-  body * { visibility: hidden !important; }
-  .bcard-sides, .bcard-sides * { visibility: visible !important; }
+  /* business card printing; invoices and work orders print with their own rules */
+  body:not(.printing-invoice):not(.printing-wo) * { visibility: hidden !important; }
+  body:not(.printing-invoice):not(.printing-wo) .bcard-sides, body:not(.printing-invoice):not(.printing-wo) .bcard-sides * { visibility: visible !important; }
   .bcard-sides { position: absolute; left: 0; top: 0; display: block; }
   .bcard-sides .bcard { width: 3.5in; max-width: none; height: 2in; aspect-ratio: auto; margin: 0 0 0.4in; border-radius: 0; outline: 1px dashed #bbb; outline-offset: 0.06in; }
   .bcard-back { padding: 0.12in 0.2in 0.28in; }
@@ -1581,3 +1582,30 @@ button.gauge-cell.focus span { color: #fff; text-decoration: underline; }
 .boat-chip.ok { background: #e1efe4; color: #23573a; }
 .boat-chip.no { background: #f6e1df; color: #8a2f26; }
 .kind-woopen, .kind-woitem, .kind-workorder { background: #f4ecdf; color: var(--brass); }
+.record-box { flex-direction: column; align-items: stretch; }
+.record-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+@media (max-width: 520px) { .record-actions .btn { flex: 1 1 100%; text-align: center; } }
+
+/* ── 4.2: work order on paper (Save as PDF) ── */
+.wo-doc { display: none; }
+.wo-head-tools { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+@media print {
+  body.printing-wo * { visibility: hidden; }
+  body.printing-wo .wo-doc, body.printing-wo .wo-doc * { visibility: visible; }
+  body.printing-wo .wo-doc { display: block; position: absolute; left: 0; top: 0; width: 100%; color: #000; background: #fff;
+    font: 10.5pt/1.4 Georgia, 'Times New Roman', serif; }
+  .wo-doc-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #000; padding-bottom: 6pt; margin-bottom: 8pt; }
+  .wo-doc h1 { font-size: 16pt; margin: 0; }
+  .wo-doc h2 { font-size: 13pt; margin: 10pt 0 4pt; }
+  .wo-doc h3 { font-size: 11pt; margin: 0 0 3pt; }
+  .wo-doc p { margin: 2pt 0; }
+  .wo-doc-num { text-align: right; display: flex; flex-direction: column; }
+  .wo-doc-num b { font-size: 14pt; }
+  .wo-doc table { width: 100%; border-collapse: collapse; margin: 4pt 0; }
+  .wo-doc th, .wo-doc td { text-align: left; padding: 2pt 4pt; border: 0.5pt solid #999; vertical-align: top; }
+  .wo-doc-meta th { width: 18%; background: #f2f2f2; }
+  .wo-doc-item { border-top: 0.5pt solid #999; padding-top: 5pt; margin-top: 6pt; break-inside: avoid; }
+  .wo-doc-sign { font-style: italic; }
+  .wo-doc-total { margin-top: 8pt; font-weight: bold; }
+}
+.record-box > div:first-child { flex: none; }
